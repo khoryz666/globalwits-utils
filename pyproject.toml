@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "globalwits-utils"
+version = "0.1.0"
+description = "Resolve unexpected pop-up blockages on Playwright-controlled pages"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.49.0",
+]
