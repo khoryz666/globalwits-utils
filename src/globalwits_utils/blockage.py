@@ -227,3 +227,108 @@ def evaluate_math_expression(expression: str) -> int:
     return int(eval(expression, {"__builtins__": {}}, {}))
 
 
+def _config_cache_path() -> Path:
+    override = os.getenv("BLOCKAGE_RESOLVER_CACHE", "").strip()
+    if override:
+        return Path(override)
+    base = Path(os.getenv("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "globalwits-utils" / "blockage-config.json"
+
+
+def _load_disk_configs() -> dict[tuple[int, int], tuple[str, int, bool]]:
+    try:
+        raw = json.loads(_config_cache_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: dict[tuple[int, int], tuple[str, int, bool]] = {}
+    for key, value in raw.items():
+        try:
+            width, height = (int(part) for part in key.split("x", 1))
+            font, size, bold = value
+            out[(width, height)] = (str(font), int(size), bool(bold))
+        except Exception:
+            continue
+    return out
+
+
+def _remember_config(key: tuple[int, int], config: tuple[str, int, bool]) -> None:
+    _math_config_cache[key] = config
+    try:
+        path = _config_cache_path()
+        data = _load_disk_configs()
+        data[key] = config
+        payload = {f"{w}x{h}": [font, int(size), bool(bold)] for (w, h), (font, size, bold) in data.items()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def recognize_math_prompt(data: bytes) -> dict[str, object]:
+    """Read a blockage prompt image."""
+    image = Image.open(BytesIO(data))
+    mask = _ink_mask(image)
+    height, width = mask.shape
+    key = (width, height)
+    configs: list[tuple[str, int, bool]] = []
+    cached = _math_config_cache.get(key)
+    if not cached:
+        disk = _load_disk_configs()
+        cached = disk.get(key)
+        if cached:
+            _math_config_cache[key] = cached
+    if cached:
+        configs.append(cached)
+
+    def try_config(font: str, size: int, bold: bool, exact: bool = False) -> tuple[float, str] | None:
+        return _best_math_expression(mask, font, size, bold, exact=exact)
+
+    chosen: tuple[float, str, str, int, bool] | None = None
+    for font, size, bold in configs:
+        found = try_config(font, size, bold, exact=True)
+        if found and (chosen is None or found[0] > chosen[0]):
+            chosen = (found[0], found[1], font, size, bold)
+    if chosen and chosen[0] > 0.35:
+        expression = chosen[1]
+        return {"expression": expression, "result": evaluate_math_expression(expression)}
+
+    lo = max(10, round(height * 0.4))
+    hi = max(lo + 2, min(80, round(height * 0.95)))
+    base = round(height * 0.58)
+    quick_sizes = sorted(
+        {s for s in range(base - 4, base + 5) if lo <= s <= hi}
+        | {s for s in (round(height * 0.5), round(height * 0.64)) if lo <= s <= hi}
+    )
+
+    def scan(font: str, sizes: list[int], exact: bool = False) -> None:
+        nonlocal chosen
+        for bold in (False, True):
+            for size in sizes:
+                found = try_config(font, size, bold, exact=exact)
+                if found and (chosen is None or found[0] > chosen[0]):
+                    chosen = (found[0], found[1], font, size, bold)
+
+    scan("actionj", quick_sizes)
+    if not chosen or chosen[0] < 0.5:
+        scan("actionj", list(range(lo, hi + 1)))
+    if not chosen or chosen[0] < 0.5:
+        coarse = sorted(set(range(lo, hi + 1, 2)) | {lo, hi})
+        for font in FONT_NAMES:
+            if font != "actionj":
+                scan(font, coarse)
+    if not chosen:
+        raise RuntimeError("could not recognise a math expression in the prompt")
+    # refine exact config around scaled winner
+    score, expression, font, size, bold = chosen
+    for opt_bold in (bold, not bold):
+        for opt_size in (size - 1, size, size + 1):
+            if lo <= opt_size <= hi:
+                found = try_config(font, opt_size, opt_bold, exact=True)
+                if found and found[0] > score:
+                    score, expression = found
+                    chosen = (score, expression, font, opt_size, opt_bold)
+    if chosen[0] > 0.35:
+        _remember_config(key, (chosen[2], chosen[3], chosen[4]))
+    return {"expression": chosen[1], "result": evaluate_math_expression(chosen[1])}
+
+
