@@ -332,3 +332,166 @@ def recognize_math_prompt(data: bytes) -> dict[str, object]:
     return {"expression": chosen[1], "result": evaluate_math_expression(chosen[1])}
 
 
+_FIND_DIALOG_JS = r"""() => {
+  const visible = (el) => {
+    const s = getComputedStyle(el), r = el.getBoundingClientRect();
+    return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0' && r.width > 0 && r.height > 0;
+  };
+  const boxOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height};
+  };
+  const center = (el) => {
+    const r = el.getBoundingClientRect();
+    return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+  };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const textOf = (el) => [
+    el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'),
+    el.getAttribute('name'), el.getAttribute('id'), el.getAttribute('alt'),
+    typeof el.className === 'string' ? el.className : ''
+  ].filter(Boolean).join(' ');
+  document.querySelectorAll('[data-gw-blockage]').forEach(el => el.removeAttribute('data-gw-blockage'));
+
+  const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(el => {
+    if (!visible(el) || el.disabled || el.readOnly) return false;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    return !['hidden', 'checkbox', 'radio', 'password', 'submit', 'button', 'file', 'image', 'reset'].includes(t);
+  });
+  const images = Array.from(document.querySelectorAll('img, canvas, div, span')).filter(el => {
+    if (el.tagName === 'DIV' || el.tagName === 'SPAN') {
+      const bg = getComputedStyle(el).backgroundImage || '';
+      if (!bg || bg === 'none' || !/url\(/i.test(bg)) return false;
+      if (!/data:image|base64|verify|check|code|challenge/i.test(bg + ' ' + textOf(el))) return false;
+    }
+    if (!visible(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 45 && r.width <= 650 && r.height >= 14 && r.height <= 220
+      && r.width / r.height >= 1.1 && r.width / r.height <= 10;
+  });
+  if (!images.length || !inputs.length) return null;
+
+  const inputHint = (el) => /answer|verify|verification|check.?code|code|challenge|请输入/i.test(textOf(el));
+  const imageHint = (el) => /verify|check|challenge|yzm/i.test(textOf(el));
+  const modalRoot = (el) => el.closest(
+    '.verifyDialog, .el-dialog__wrapper, .el-message-box__wrapper, .el-dialog, ' +
+    '[class*="verify" i], [class*="challenge" i], [class*="dialog" i], [role="dialog"], [class*="modal" i]'
+  );
+  const verifyRoot = (el) => el.closest('.verifyDialog, [class*="verify" i], [class*="challenge" i]');
+
+  let best = null;
+  for (const img of images) {
+    const imgRect = img.getBoundingClientRect();
+    const imgCenter = center(img);
+    for (const input of inputs) {
+      const inputRect = input.getBoundingClientRect();
+      const inputCenter = center(input);
+      const distance = dist(imgCenter, inputCenter);
+      const rootHint = modalRoot(img) || modalRoot(input);
+      const sameRoot = !!(rootHint && rootHint.contains(img) && rootHint.contains(input));
+      const byVerifyRoot = !!(verifyRoot(img) || verifyRoot(input));
+      const iHint = inputHint(input), imHint = imageHint(img);
+      let score = 0;
+      if (iHint) score += 1000;
+      if (imHint) score += 250;
+      if (sameRoot) score += 300;
+      if (img.tagName === 'IMG' && /^data:image/i.test(img.src || '')) score += 30;
+      if (inputRect.top >= imgRect.bottom - 25) score += 80;  // input sits just below the picture
+      if (Math.abs(inputCenter.x - imgCenter.x) < Math.max(imgRect.width, 120)) score += 60;
+      score -= distance * 0.4;
+      if (distance > 700) score -= 500;
+      if (!best || score > best.score) {
+        best = {score, img, input, sameRoot, rootHint, hinted: !!(iHint || imHint || byVerifyRoot)};
+      }
+    }
+  }
+  if (!best || best.score < -100) return null;
+
+  const {img, input} = best;
+  const root = (best.sameRoot && best.rootHint) || best.rootHint
+    || input.closest('form') || img.parentElement || document.body;
+
+  const buttons = Array.from(root.querySelectorAll('button, [role="button"], .el-button, a')).filter(visible)
+    .concat(Array.from(document.querySelectorAll('button, [role="button"], .el-button')).filter(visible)
+      .filter(el => !root.contains(el)));
+  let ok = null, okScore = -Infinity, okMatched = false;
+  for (const b of buttons) {
+    const label = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
+    const exact = /^(ok|确定|确认|submit|提交)$/i.test(label);
+    const partial = /ok|确定|确认|submit|提交/i.test(label);
+    let score = -dist(center(b), center(input)) * 0.4;
+    if (exact) score += 1000;
+    else if (partial) score += 500;
+    if (b.tagName === 'BUTTON' || b.getAttribute('role') === 'button' || b.classList.contains('el-button')) score += 20;
+    if (score > okScore) { okScore = score; ok = b; okMatched = exact || partial; }
+  }
+  if (!okMatched) ok = null;
+  // A confirm button is the clearest sign of the answer dialog; otherwise only an explicit
+  // answer field is trusted (and Enter submits it).
+  if (!ok && !(best.hinted && inputHint(best.input))) return null;
+
+  const refreshSelectors = '[class*="refresh" i], [class*="reload" i], [class*="reset" i], ' +
+    '[aria-label*="refresh" i], [title*="refresh" i], .el-icon-refresh';
+  let refresh = Array.from(root.querySelectorAll(refreshSelectors)).find(visible);
+  if (!refresh) {
+    const imgRect = img.getBoundingClientRect();
+    const corner = {x: imgRect.right, y: imgRect.top};
+    let bestR = null, bestScore = Infinity;
+    for (const el of Array.from(root.querySelectorAll('i, span, img, svg, button, a, div')).filter(visible)) {
+      if (el === img || el.contains(img) || img.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 60 || r.height > 60 || r.width < 6 || r.height < 6) continue;
+      const s = getComputedStyle(el);
+      const clickable = s.cursor === 'pointer' || /button|icon|refresh|reload/i.test(textOf(el));
+      if (!clickable) continue;
+      const d = Math.hypot(r.x + r.width / 2 - corner.x, r.y + r.height / 2 - corner.y);
+      if (d < 130 && d < bestScore) { bestScore = d; bestR = el; }
+    }
+    refresh = bestR;
+  }
+
+  input.setAttribute('data-gw-blockage', 'input');
+  if (ok) ok.setAttribute('data-gw-blockage', 'ok');
+  if (refresh) refresh.setAttribute('data-gw-blockage', 'refresh');
+
+  let data = null;
+  if (img.tagName === 'CANVAS') {
+    try { data = img.toDataURL('image/png').split(',')[1]; } catch (e) {}
+  } else if (img.tagName === 'IMG' && img.complete && img.naturalWidth) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      data = c.toDataURL('image/png').split(',')[1];
+    } catch (e) {}  // cross-origin image: Python falls back to an element screenshot
+  }
+  return {image: boxOf(img), data: data, hinted: !!best.hinted};
+}"""
+
+async def detect_blockage_dialog(page) -> dict | None:
+    """Return details of an unexpected blockage dialog if it is showing, else None."""
+    try:
+        return await page.evaluate(_FIND_DIALOG_JS)
+    except Exception:
+        return None
+
+
+def _looks_like_blockage(data: bytes) -> bool:
+    """Check that an image resembles a blockage prompt."""
+    try:
+        image = Image.open(BytesIO(data))
+        arr = np.asarray(image.convert("RGB"), dtype=np.int16)
+    except Exception:
+        return False
+    height, width = arr.shape[:2]
+    if width < 40 or height < 12:
+        return False
+    white = (arr.min(axis=2) >= 240).mean()
+    ink = (255 - arr).max(axis=2) > 60
+    ink_count = int(ink.sum())
+    if white < 0.45 or ink_count < 15 or ink_count > arr.shape[0] * arr.shape[1] * 0.5:
+        return False
+    saturation = arr.max(axis=2) - arr.min(axis=2)
+    coloured = int((ink & (saturation > 35)).sum())
+    return coloured / ink_count >= 0.35
