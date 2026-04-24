@@ -120,3 +120,23 @@ async def resolve_blockage(
     report(f"Response submitted: {expression} = {result}")
 
 
+async def wait_for_resolution(page, *, event_name: str = RESOLVED_EVENT, timeout_s: float = 60.0) -> dict[str, Any]:
+    """Wait for the tool to finish and return its result."""
+    detail = await page.evaluate(
+        """({name, timeout}) => new Promise((resolve) => {
+          const handler = (event) => { document.removeEventListener(name, handler); resolve(event.detail); };
+          document.addEventListener(name, handler);
+          setTimeout(() => { document.removeEventListener(name, handler); resolve(null); }, timeout * 1000);
+        })""",
+        {"name": event_name, "timeout": timeout_s},
+    )
+    if detail is None:
+        raise BlockageError("timed out waiting for the resolution event")
+    return detail
+
+
+def read_math_prompt(data: bytes) -> dict[str, Any]:
+    """Read a blockage prompt image."""
+    return recognize_math_prompt(data)
+
+
