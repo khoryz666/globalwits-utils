@@ -140,3 +140,55 @@ def read_math_prompt(data: bytes) -> dict[str, Any]:
     return recognize_math_prompt(data)
 
 
+async def _cli_async(args: argparse.Namespace) -> int:
+    async with async_playwright() as pw:
+        browser = await pw.chromium.connect_over_cdp(args.cdp_url)
+        pages = [page for context in browser.contexts for page in context.pages if not page.is_closed()]
+        if args.page_url:
+            pages = [page for page in pages if args.page_url in page.url]
+        if not pages:
+            raise BlockageError("no matching browser page found")
+
+        deadline = time.monotonic() + max(0.0, args.timeout)
+        target = None
+        while True:
+            for page in pages:
+                if await detect_blockage_dialog(page):
+                    target = page
+                    break
+            if target is not None:
+                break
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.2)
+        if target is None:
+            raise BlockageError("no blockage dialog found on the selected page")
+        messages: list[str] = []
+        await resolve_blockage(target, wait_s=0.0, emit=(None if args.quiet else messages.append))
+        for message in messages:
+            print(message, file=sys.stderr)
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Resolve an unexpected blockage dialog on a Playwright page.")
+    parser.add_argument(
+        "--cdp-url",
+        default=os.getenv("BLOCKAGE_RESOLVER_CDP_URL", ""),
+        help="Chrome/Chromium DevTools endpoint, for example http://127.0.0.1:9222",
+    )
+    parser.add_argument("--page-url", default="", help="only consider pages whose URL contains this text")
+    parser.add_argument("--timeout", type=float, default=10.0, help="seconds to wait for the blockage dialog")
+    parser.add_argument("--quiet", action="store_true", help="do not print progress to stderr")
+    args = parser.parse_args(argv)
+    if not args.cdp_url:
+        parser.error("--cdp-url or BLOCKAGE_RESOLVER_CDP_URL is required")
+    try:
+        return asyncio.run(_cli_async(args))
+    except Exception as exc:
+        print(f"resolve-blockage: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
