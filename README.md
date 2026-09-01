@@ -11,7 +11,7 @@ pip install -e .
 ## CLI
 
 ```bash
-resolve-blockage --cdp-url http://127.0.0.1:9222
+resolve-blockage --cdp-url http://127.0.0.1:9222 --page-url example.com
 ```
 
 ## Library
