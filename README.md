@@ -1,6 +1,6 @@
 # globalwits-utils
 
-Resolve unexpected pop-up blockages on Playwright-controlled pages.
+Fixes unexpected pop-up blockages on a Playwright-controlled Chrome or Chromium page.
 
 ## Install
 
@@ -21,3 +21,5 @@ from globalwits_utils.resolver import resolve_blockage
 
 await resolve_blockage(page)
 ```
+
+The caller supplies the Playwright page or browser endpoint.
