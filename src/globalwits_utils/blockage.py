@@ -353,6 +353,8 @@ _FIND_DIALOG_JS = r"""() => {
   ].filter(Boolean).join(' ');
   document.querySelectorAll('[data-gw-blockage]').forEach(el => el.removeAttribute('data-gw-blockage'));
 
+  const isGitisInput = (el) => el.matches('input.el-input__inner');
+  const isGitisImage = (el) => el.matches('img.el-image__inner');
   const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(el => {
     if (!visible(el) || el.disabled || el.readOnly) return false;
     const t = (el.getAttribute('type') || 'text').toLowerCase();
@@ -366,6 +368,7 @@ _FIND_DIALOG_JS = r"""() => {
     }
     if (!visible(el)) return false;
     const r = el.getBoundingClientRect();
+    if (isGitisImage(el)) return r.width >= 20 && r.height >= 10;
     return r.width >= 45 && r.width <= 650 && r.height >= 14 && r.height <= 220
       && r.width / r.height >= 1.1 && r.width / r.height <= 10;
   });
@@ -391,9 +394,14 @@ _FIND_DIALOG_JS = r"""() => {
       const sameRoot = !!(rootHint && rootHint.contains(img) && rootHint.contains(input));
       const byVerifyRoot = !!(verifyRoot(img) || verifyRoot(input));
       const iHint = inputHint(input), imHint = imageHint(img);
+      const gitisImage = isGitisImage(img), gitisInput = isGitisInput(input);
+      const gitisPair = gitisImage && gitisInput;
       let score = 0;
       if (iHint) score += 1000;
       if (imHint) score += 250;
+      if (gitisImage) score += 700;
+      if (gitisInput) score += 700;
+      if (gitisPair) score += 1000;
       if (sameRoot) score += 300;
       if (img.tagName === 'IMG' && /^data:image/i.test(img.src || '')) score += 30;
       if (inputRect.top >= imgRect.bottom - 25) score += 80;  // input sits just below the picture
@@ -401,7 +409,8 @@ _FIND_DIALOG_JS = r"""() => {
       score -= distance * 0.4;
       if (distance > 700) score -= 500;
       if (!best || score > best.score) {
-        best = {score, img, input, sameRoot, rootHint, hinted: !!(iHint || imHint || byVerifyRoot)};
+        best = {score, img, input, sameRoot, rootHint,
+          hinted: !!(iHint || imHint || byVerifyRoot || gitisPair)};
       }
     }
   }
@@ -416,12 +425,14 @@ _FIND_DIALOG_JS = r"""() => {
       .filter(el => !root.contains(el)));
   let ok = null, okScore = -Infinity, okMatched = false;
   for (const b of buttons) {
-    const label = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
-    const exact = /^(ok|确定|确认|submit|提交)$/i.test(label);
-    const partial = /ok|确定|确认|submit|提交/i.test(label);
+    const label = (b.innerText || b.value || b.getAttribute('aria-label') || '')
+      .replace(/\s+/g, '').trim();
+    const exact = /^(ok|确定|确认|submit|提交|verify|验证|继续|continue)$/i.test(label);
+    const partial = /ok|确定|确认|submit|提交|verify|验证|继续|continue/i.test(label);
     let score = -dist(center(b), center(input)) * 0.4;
     if (exact) score += 1000;
     else if (partial) score += 500;
+    if (b.classList.contains('el-button--primary')) score += 100;
     if (b.tagName === 'BUTTON' || b.getAttribute('role') === 'button' || b.classList.contains('el-button')) score += 20;
     if (score > okScore) { okScore = score; ok = b; okMatched = exact || partial; }
   }
