@@ -78,6 +78,43 @@ async def test_detects_dialog_without_answer_placeholder_or_dialog_classes(tmp_p
         await browser.close()
 
 
+async def test_detects_gitis_element_ui_dialog_and_spaced_chinese_button(tmp_path: Path) -> None:
+    from playwright.async_api import async_playwright
+
+    from globalwits_utils.resolver import resolve_blockage
+
+    image_b64 = base64.b64encode((FIXTURES / "math_90_minus_9.jpg").read_bytes()).decode()
+    html = f"""<!doctype html>
+<html><body>
+<div class="el-dialog__wrapper" style="position:fixed;inset:0;pointer-events:none">
+  <div class="el-dialog"><p>Unrelated notice</p></div>
+</div>
+<div class="el-dialog__wrapper" id="dialog">
+  <div class="el-dialog">
+    <img class="el-image__inner" src="data:image/jpeg;base64,{image_b64}" width="130" height="48">
+    <input class="el-input__inner" type="text" placeholder="验证码">
+    <button class="el-button el-button--primary" id="ok"><span>确 定</span></button>
+  </div>
+</div>
+<script>
+  document.getElementById('ok').onclick = () => {{
+    window.filled = document.querySelector('input.el-input__inner').value;
+    document.getElementById('dialog').remove();
+  }};
+</script>
+</body></html>"""
+    page_file = tmp_path / "gitis.html"
+    page_file.write_text(html, encoding="utf-8")
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page()
+        await page.goto(page_file.as_uri())
+        await resolve_blockage(page, delay_s=(0.0, 0.0))
+        assert await page.evaluate("window.filled") == "81"
+        await browser.close()
+
+
 async def test_resolves_blockage_and_signals_done_event(tmp_path: Path) -> None:
     from playwright.async_api import async_playwright
 
